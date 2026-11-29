@@ -3,6 +3,7 @@ import 'package:muarra_app_v1/core/constants/app_colors.dart';
 import 'package:muarra_app_v1/models/discount.dart';
 import 'package:muarra_app_v1/models/food_item.dart';
 import 'package:muarra_app_v1/models/payment_type.dart';
+import 'package:muarra_app_v1/models/staff.dart';
 
 class CheckoutPanel extends StatefulWidget {
   final List<CartItem> items;
@@ -16,6 +17,10 @@ class CheckoutPanel extends StatefulWidget {
   final VoidCallback onCheckout;
   final ValueChanged<String>? onCustomerNameChanged;
   final ValueChanged<PaymentType>? onPaymentTypeChanged;
+  final List<Staff> staffs;
+  final String? selectedCashierId;
+  final bool isLoadingStaff;
+  final ValueChanged<String?> onCashierChanged;
 
   const CheckoutPanel({
     super.key,
@@ -30,6 +35,10 @@ class CheckoutPanel extends StatefulWidget {
     required this.onDecrement,
     required this.onClear,
     required this.onCheckout,
+    required this.staffs,
+    required this.selectedCashierId,
+    required this.isLoadingStaff,
+    required this.onCashierChanged,
   });
 
   @override
@@ -41,7 +50,6 @@ class _CheckoutPanelState extends State<CheckoutPanel> {
   PaymentType _selectedPaymentType = PaymentType.cash;
   PaymentType get selectedPaymentType => _selectedPaymentType;
 
-  final TextEditingController _codeController = TextEditingController();
   final TextEditingController _customerNameController = TextEditingController();
 
   String? _error;
@@ -57,61 +65,8 @@ class _CheckoutPanelState extends State<CheckoutPanel> {
 
   @override
   void dispose() {
-    _codeController.dispose();
     _customerNameController.dispose();
     super.dispose();
-  }
-
-  void _applyCode() {
-    final input = _codeController.text.trim().toUpperCase();
-
-    if (input.isEmpty) {
-      setState(() => _error = 'Masukkan kode diskon');
-      return;
-    }
-
-    if (widget.items.isEmpty) {
-      setState(() => _error = 'Tambahkan menu terlebih dahulu');
-      return;
-    }
-
-    if (widget.discounts.isEmpty) {
-      setState(() => _error = 'Diskon belum tersedia');
-      return;
-    }
-
-    Discount? discount;
-
-    for (final item in widget.discounts) {
-      if (item.code.toUpperCase() == input) {
-        discount = item;
-        break;
-      }
-    }
-
-    if (discount == null) {
-      setState(() => _error = 'Kode diskon tidak valid');
-      return;
-    }
-
-    if (discount.isExpired) {
-      setState(() => _error = 'Kode diskon sudah kedaluwarsa');
-      return;
-    }
-
-    if (subtotal < discount.minSubtotal) {
-      setState(
-        () => _error = 'Minimal belanja ${formatRupiah(discount!.minSubtotal)}',
-      );
-      return;
-    }
-
-    FocusScope.of(context).unfocus();
-
-    setState(() => _error = null);
-    _codeController.clear();
-
-    widget.onApplyDiscount(discount);
   }
 
   @override
@@ -209,7 +164,12 @@ class _CheckoutPanelState extends State<CheckoutPanel> {
                   width: double.infinity,
                   height: 50,
                   child: ElevatedButton(
-                    onPressed: items.isEmpty ? null : widget.onCheckout,
+                    onPressed:
+                        items.isEmpty ||
+                            widget.selectedCashierId == null ||
+                            widget.isLoadingStaff
+                        ? null
+                        : widget.onCheckout,
                     style: ElevatedButton.styleFrom(
                       backgroundColor: AppColors.primaryColor,
                       foregroundColor: Colors.white,
@@ -241,63 +201,10 @@ class _CheckoutPanelState extends State<CheckoutPanel> {
   Widget _buildDiscountSection() {
     final applied = widget.appliedDiscount;
 
-    // Kode sudah dipakai -> tampilkan chip
-    if (applied != null) {
-      final unmet = subtotal < applied.minSubtotal;
-      final color = unmet ? const Color(0xFFD97706) : successColor;
-
-      return Container(
-        padding: const EdgeInsets.fromLTRB(12, 10, 4, 10),
-        decoration: BoxDecoration(
-          color: color.withValues(alpha: 0.08),
-          borderRadius: BorderRadius.circular(12),
-          border: Border.all(color: color.withValues(alpha: 0.3)),
-        ),
-        child: Row(
-          children: [
-            Icon(
-              unmet ? Icons.info_outline_rounded : Icons.sell_rounded,
-              size: 18,
-              color: color,
-            ),
-            const SizedBox(width: 10),
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    applied.code,
-                    style: TextStyle(
-                      fontSize: 13,
-                      fontWeight: FontWeight.w800,
-                      color: color,
-                    ),
-                  ),
-                  const SizedBox(height: 2),
-                  Text(
-                    unmet
-                        ? 'Min. belanja ${formatRupiah(applied.minSubtotal)} belum terpenuhi'
-                        : applied.label,
-                    style: TextStyle(fontSize: 11, color: color),
-                  ),
-                ],
-              ),
-            ),
-            IconButton(
-              onPressed: widget.onRemoveDiscount,
-              tooltip: 'Hapus kode',
-              visualDensity: VisualDensity.compact,
-              icon: Icon(Icons.close_rounded, size: 18, color: color),
-            ),
-          ],
-        ),
-      );
-    }
-
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        const SizedBox(height: 8),
+        // CUSTOMER NAME
         SizedBox(
           height: 44,
           child: TextField(
@@ -318,8 +225,46 @@ class _CheckoutPanelState extends State<CheckoutPanel> {
           ),
         ),
 
+        const SizedBox(height: 12),
+
+        // CASHIER
+        DropdownButtonFormField<String>(
+          initialValue: widget.selectedCashierId,
+          isExpanded: true,
+          decoration: InputDecoration(
+            prefixIcon: const Icon(Icons.badge_outlined, size: 18),
+            hintText: widget.isLoadingStaff
+                ? 'Memuat cashier...'
+                : 'Pilih cashier',
+            hintStyle: const TextStyle(fontSize: 13),
+            filled: true,
+            fillColor: Colors.white,
+            contentPadding: const EdgeInsets.symmetric(
+              horizontal: 12,
+              vertical: 10,
+            ),
+            border: _inputBorder(Colors.black.withValues(alpha: 0.1)),
+            enabledBorder: _inputBorder(Colors.black.withValues(alpha: 0.1)),
+            focusedBorder: _inputBorder(AppColors.primaryColor),
+          ),
+          items: widget.staffs.map((staff) {
+            return DropdownMenuItem<String>(
+              value: staff.id,
+              child: Text(
+                staff.name,
+                style: const TextStyle(fontSize: 13),
+                overflow: TextOverflow.ellipsis,
+              ),
+            );
+          }).toList(),
+          onChanged: widget.isLoadingStaff || widget.staffs.isEmpty
+              ? null
+              : widget.onCashierChanged,
+        ),
+
         const SizedBox(height: 16),
 
+        // PAYMENT TYPE
         const Text(
           'Payment Type',
           style: TextStyle(
@@ -360,73 +305,92 @@ class _CheckoutPanelState extends State<CheckoutPanel> {
 
         const SizedBox(height: 16),
 
-        // DISCOUNT CODE
-        Row(
-          children: [
-            Expanded(
-              child: SizedBox(
-                height: 44,
-                child: TextField(
-                  controller: _codeController,
-                  textCapitalization: TextCapitalization.characters,
-                  textInputAction: TextInputAction.done,
-                  onSubmitted: (_) => _applyCode(),
-                  onChanged: (_) {
-                    if (_error != null) setState(() => _error = null);
-                  },
-                  style: const TextStyle(
-                    fontSize: 13,
-                    fontWeight: FontWeight.w600,
-                    letterSpacing: 0.5,
-                  ),
-                  decoration: InputDecoration(
-                    hintText: 'Kode diskon',
-                    hintStyle: const TextStyle(
-                      fontSize: 13,
-                      fontWeight: FontWeight.w400,
-                      letterSpacing: 0,
-                    ),
-                    prefixIcon: const Icon(Icons.sell_outlined, size: 18),
-                    filled: true,
-                    fillColor: Colors.white,
-                    contentPadding: EdgeInsets.zero,
-                    border: _inputBorder(Colors.black.withValues(alpha: 0.1)),
-                    enabledBorder: _inputBorder(
-                      _error != null
-                          ? const Color(0xFFDC2626)
-                          : Colors.black.withValues(alpha: 0.1),
-                    ),
-                    focusedBorder: _inputBorder(
-                      _error != null
-                          ? const Color(0xFFDC2626)
-                          : AppColors.primaryColor,
-                    ),
-                  ),
-                ),
-              ),
-            ),
-            const SizedBox(width: 8),
-            SizedBox(
-              height: 44,
-              child: ElevatedButton(
-                onPressed: _applyCode,
-                style: ElevatedButton.styleFrom(
-                  backgroundColor: AppColors.primaryColor,
-                  foregroundColor: Colors.white,
-                  elevation: 0,
-                  padding: const EdgeInsets.symmetric(horizontal: 16),
-                  shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(12),
-                  ),
-                ),
-                child: const Text(
-                  'Pakai',
-                  style: TextStyle(fontSize: 13, fontWeight: FontWeight.w700),
-                ),
-              ),
-            ),
-          ],
+        // DISCOUNT
+        const Text(
+          'Kode Diskon',
+          style: TextStyle(
+            fontSize: 12,
+            fontWeight: FontWeight.w700,
+            color: Color(0xFF4B5563),
+          ),
         ),
+        const SizedBox(height: 8),
+
+        DropdownButtonFormField<Discount>(
+          initialValue: applied,
+          isExpanded: true,
+          decoration: InputDecoration(
+            prefixIcon: const Icon(Icons.sell_outlined, size: 18),
+            hintText: 'Pilih kode diskon',
+            hintStyle: const TextStyle(fontSize: 13),
+            filled: true,
+            fillColor: Colors.white,
+            contentPadding: const EdgeInsets.symmetric(
+              horizontal: 12,
+              vertical: 10,
+            ),
+            border: _inputBorder(Colors.black.withValues(alpha: 0.1)),
+            enabledBorder: _inputBorder(Colors.black.withValues(alpha: 0.1)),
+            focusedBorder: _inputBorder(AppColors.primaryColor),
+          ),
+          items: widget.discounts.map((discount) {
+            return DropdownMenuItem<Discount>(
+              value: discount,
+              child: Text(
+                '${discount.code} - ${discount.label}',
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(fontSize: 12),
+              ),
+            );
+          }).toList(),
+          onChanged: (discount) {
+            if (discount == null) {
+              widget.onRemoveDiscount();
+              return;
+            }
+
+            if (discount.isExpired) {
+              setState(() => _error = 'Kode diskon sudah kedaluwarsa');
+              return;
+            }
+
+            if (subtotal < discount.minSubtotal) {
+              setState(() {
+                _error =
+                    'Minimal belanja ${formatRupiah(discount.minSubtotal)}';
+              });
+              return;
+            }
+
+            setState(() => _error = null);
+            widget.onApplyDiscount(discount);
+          },
+        ),
+
+        if (applied != null) ...[
+          const SizedBox(height: 8),
+          Row(
+            children: [
+              const Icon(
+                Icons.check_circle_rounded,
+                color: successColor,
+                size: 16,
+              ),
+              const SizedBox(width: 6),
+              Expanded(
+                child: Text(
+                  '${applied.code} berhasil diterapkan',
+                  style: const TextStyle(fontSize: 11, color: successColor),
+                ),
+              ),
+              TextButton(
+                onPressed: widget.onRemoveDiscount,
+                child: const Text('Hapus'),
+              ),
+            ],
+          ),
+        ],
+
         if (_error != null)
           Padding(
             padding: const EdgeInsets.only(top: 6, left: 4),

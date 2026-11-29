@@ -1,12 +1,12 @@
+import 'dart:typed_data';
+
 import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
+import 'package:muarra_app_v1/core/constants/app_colors.dart';
 import 'package:muarra_app_v1/features/auth/services/auth_service.dart';
 import 'package:pdf/pdf.dart';
 import 'package:pdf/widgets.dart' as pw;
 import 'package:printing/printing.dart';
-import 'dart:typed_data';
-
-import 'package:muarra_app_v1/core/constants/app_colors.dart';
 
 class ReceiptItem {
   final String name;
@@ -63,15 +63,28 @@ class NotePage extends StatefulWidget {
 }
 
 class _NotePageState extends State<NotePage> {
-  static const double paperWidthMm = 58; // 58 atau 80
-  static const double receiptFontSize = 9;
-  static const double receiptLineHeightMm = 4.0;
+  // ============================================================
+  // PRINT CONFIGURATION
+  // ============================================================
 
-  int get charsPerLine =>
-      ((paperWidthMm * PdfPageFormat.mm) / (receiptFontSize * 0.6)).floor();
+  static const double paperWidthMm = 80.0;
+  static const double fontSize = 12.0;
+  static const double printableMarginMm = 3.0;
+
+  static const int defaultCashierCopies = 2;
+
+  double get receiptLineHeightMm => fontSize * 0.42;
+
+  double get printableWidthMm => paperWidthMm - (printableMarginMm * 2);
+
+  // ============================================================
+  // PRINTER STATE
+  // ============================================================
 
   List<Printer> printers = [];
-  Printer? selectedPrinter;
+
+  Printer? selectedCashierPrinter;
+  Printer? selectedKitchenPrinter;
 
   bool isLoadingPrinters = true;
   bool isPrinting = false;
@@ -79,11 +92,30 @@ class _NotePageState extends State<NotePage> {
 
   String? errorMessage;
 
+  late final TextEditingController copiesController;
+
+  int cashierCopies = defaultCashierCopies;
+
   @override
   void initState() {
     super.initState();
+
+    copiesController = TextEditingController(
+      text: defaultCashierCopies.toString(),
+    );
+
     _loadPrinters();
   }
+
+  @override
+  void dispose() {
+    copiesController.dispose();
+    super.dispose();
+  }
+
+  // ============================================================
+  // GENERAL HELPERS
+  // ============================================================
 
   String get currency {
     return NumberFormat.currency(
@@ -101,6 +133,14 @@ class _NotePageState extends State<NotePage> {
     ).format(value);
   }
 
+  String _receiptMoney(int value) {
+    return NumberFormat('#,##0', 'id_ID').format(value);
+  }
+
+  // ============================================================
+  // PRINTER DISCOVERY
+  // ============================================================
+
   Future<void> _loadPrinters() async {
     setState(() {
       isLoadingPrinters = true;
@@ -115,8 +155,18 @@ class _NotePageState extends State<NotePage> {
       setState(() {
         printers = result;
 
+        selectedCashierPrinter = _findPreviousPrinter(
+          result,
+          selectedCashierPrinter,
+        );
+
+        selectedKitchenPrinter = _findPreviousPrinter(
+          result,
+          selectedKitchenPrinter,
+        );
+
         if (printers.isNotEmpty) {
-          selectedPrinter ??= printers.firstWhere(
+          selectedCashierPrinter ??= printers.firstWhere(
             (p) => p.isDefault,
             orElse: () => printers.first,
           );
@@ -134,11 +184,50 @@ class _NotePageState extends State<NotePage> {
     }
   }
 
+  Printer? _findPreviousPrinter(
+    List<Printer> availablePrinters,
+    Printer? previousPrinter,
+  ) {
+    if (previousPrinter == null) return null;
+
+    for (final printer in availablePrinters) {
+      if (printer.url == previousPrinter.url) {
+        return printer;
+      }
+    }
+
+    return null;
+  }
+
+  // ============================================================
+  // PRINT RECEIPTS
+  // ============================================================
+
   Future<void> _printReceipt() async {
-    if (selectedPrinter == null) {
-      setState(() => errorMessage = 'Please select a printer first.');
+    if (selectedCashierPrinter == null) {
+      setState(() {
+        errorMessage = 'Please select a cashier printer.';
+      });
       return;
     }
+
+    if (selectedKitchenPrinter == null) {
+      setState(() {
+        errorMessage = 'Please select a kitchen printer.';
+      });
+      return;
+    }
+
+    final copies = int.tryParse(copiesController.text.trim());
+
+    if (copies == null || copies < 1) {
+      setState(() {
+        errorMessage = 'Number of cashier copies must be at least 1.';
+      });
+      return;
+    }
+
+    cashierCopies = copies;
 
     setState(() {
       isPrinting = true;
@@ -147,7 +236,37 @@ class _NotePageState extends State<NotePage> {
     });
 
     try {
-      final heightMm = _calculateReceiptHeight();
+      // Get currently logged-in staff.
+      final user = await AuthService().getMe();
+
+      final tenant = user['tenant'];
+      final branch = user['branch'];
+
+      final tenantName = tenant is Map
+          ? tenant['name']?.toString() ?? 'MUARRA'
+          : 'MUARRA';
+
+      final branchName = branch is Map
+          ? branch['name']?.toString() ?? 'MAIN BRANCH'
+          : 'MAIN BRANCH';
+
+      // Generate cashier receipt.
+      final cashierPdf = await _generateReceiptPdf(
+        kitchenReceipt: false,
+        tenantName: tenantName,
+        branchName: branchName,
+        user: user,
+      );
+
+      // Generate kitchen receipt.
+      final kitchenPdf = await _generateReceiptPdf(
+        kitchenReceipt: true,
+        tenantName: tenantName,
+        branchName: branchName,
+        user: user,
+      );
+
+      final heightMm = _calculateReceiptHeight(kitchenReceipt: false);
 
       final format = PdfPageFormat(
         paperWidthMm * PdfPageFormat.mm,
@@ -158,32 +277,51 @@ class _NotePageState extends State<NotePage> {
         marginBottom: 0,
       );
 
-      final pdfBytes = await _generateReceiptPdf();
+      // First cashier copy and kitchen receipt are sent together.
+      final firstBatch = await Future.wait([
+        _sendToPrinter(
+          selectedCashierPrinter!,
+          cashierPdf,
+          format,
+          'Muarra Cashier Receipt',
+        ),
+        _sendToPrinter(
+          selectedKitchenPrinter!,
+          kitchenPdf,
+          format,
+          'Muarra Kitchen Receipt',
+        ),
+      ]);
 
-      final success = await Printing.directPrintPdf(
-        printer: selectedPrinter!,
-        name: 'Muarra Receipt',
-        format: format,
-        dynamicLayout: false,
-        onLayout: (_) async => pdfBytes,
-      );
+      if (firstBatch.any((success) => !success)) {
+        throw Exception('One or more printers failed.');
+      }
+
+      // Additional copies are only sent to the cashier printer.
+      for (var i = 1; i < cashierCopies; i++) {
+        final success = await _sendToPrinter(
+          selectedCashierPrinter!,
+          cashierPdf,
+          format,
+          'Muarra Cashier Receipt - Copy ${i + 1}',
+        );
+
+        if (!success) {
+          throw Exception('Cashier printer failed.');
+        }
+      }
 
       if (!mounted) return;
 
-      if (success) {
-        setState(() {
-          isPrinted = true;
-          isPrinting = false;
-        });
+      setState(() {
+        isPrinted = true;
+        isPrinting = false;
+      });
 
-        await Future.delayed(const Duration(milliseconds: 900));
+      await Future.delayed(const Duration(milliseconds: 900));
 
-        if (mounted) widget.onFinished();
-      } else {
-        setState(() {
-          isPrinting = false;
-          errorMessage = 'The printer could not complete the print job.';
-        });
+      if (mounted) {
+        widget.onFinished();
       }
     } catch (e, stackTrace) {
       debugPrint('Print error: $e');
@@ -193,23 +331,60 @@ class _NotePageState extends State<NotePage> {
 
       setState(() {
         isPrinting = false;
-        errorMessage = 'Printing failed. Check the printer connection.';
+        errorMessage = 'Printing failed. Check both printer connections.';
       });
     }
   }
 
-  int get _charsPerLine {
-    return (paperWidthMm * 72 / 25.4 / (receiptFontSize * 0.6)).floor();
+  Future<bool> _sendToPrinter(
+    Printer printer,
+    Uint8List pdfBytes,
+    PdfPageFormat format,
+    String documentName,
+  ) async {
+    return await Printing.directPrintPdf(
+      printer: printer,
+      name: documentName,
+      format: format,
+      dynamicLayout: false,
+      onLayout: (_) async => pdfBytes,
+    );
   }
+
+  // ============================================================
+  // RECEIPT TEXT HELPERS
+  // ============================================================
 
   List<String> _wrapReceiptText(String text, int width) {
     if (text.isEmpty) return [''];
+    if (width <= 0) return [text];
 
     final words = text.split(' ');
     final lines = <String>[];
     var current = '';
 
     for (final word in words) {
+      if (word.length > width) {
+        if (current.isNotEmpty) {
+          lines.add(current);
+          current = '';
+        }
+
+        for (var i = 0; i < word.length; i += width) {
+          final end = (i + width < word.length) ? i + width : word.length;
+
+          final part = word.substring(i, end);
+
+          if (end == word.length) {
+            current = part;
+          } else {
+            lines.add(part);
+          }
+        }
+
+        continue;
+      }
+
       final candidate = current.isEmpty ? word : '$current $word';
 
       if (candidate.length > width && current.isNotEmpty) {
@@ -220,21 +395,24 @@ class _NotePageState extends State<NotePage> {
       }
     }
 
-    if (current.isNotEmpty) lines.add(current);
+    if (current.isNotEmpty) {
+      lines.add(current);
+    }
+
     return lines;
   }
 
   String _fitReceiptText(String text, int width) {
     if (text.length <= width) return text;
     if (width <= 1) return text.substring(0, width);
+
     return '${text.substring(0, width - 1)}…';
   }
 
-  String _receiptMoney(int value) {
-    return NumberFormat('#,##0', 'id_ID').format(value);
-  }
+  // ============================================================
+  // RECEIPT COLUMN CALCULATION
+  // ============================================================
 
-  double _receiptFontSize = 7.5;
   int _receiptCharsPerLine = 0;
   int _receiptNameWidth = 0;
   int _receiptQtyWidth = 0;
@@ -242,15 +420,14 @@ class _NotePageState extends State<NotePage> {
   int _receiptTotalWidth = 0;
 
   void _calculateReceiptColumns() {
-    // Estimasi karakter Courier: 0.6 * fontSize points
-    final widthPoints = paperWidthMm * PdfPageFormat.mm;
-    _receiptCharsPerLine = (widthPoints / (_receiptFontSize * 0.6)).floor();
+    final widthPoints = printableWidthMm * PdfPageFormat.mm;
+
+    _receiptCharsPerLine = (widthPoints / (fontSize * 0.6)).floor();
 
     _receiptQtyWidth = 2;
     _receiptPriceWidth = 9;
     _receiptTotalWidth = 9;
 
-    // 3 spasi sebagai pemisah kolom
     _receiptNameWidth =
         _receiptCharsPerLine -
         _receiptQtyWidth -
@@ -259,8 +436,9 @@ class _NotePageState extends State<NotePage> {
         3;
 
     if (_receiptNameWidth < 5) {
-      _receiptFontSize = 6.5;
-      _receiptCharsPerLine = (widthPoints / (_receiptFontSize * 0.6)).floor();
+      _receiptQtyWidth = 2;
+      _receiptPriceWidth = 8;
+      _receiptTotalWidth = 8;
 
       _receiptNameWidth =
           _receiptCharsPerLine -
@@ -269,18 +447,10 @@ class _NotePageState extends State<NotePage> {
           _receiptTotalWidth -
           3;
     }
-  }
 
-  String _receiptItemRow(String name, int qty, int price, int total) {
-    final itemName = _fitReceiptText(
-      name,
-      _receiptNameWidth,
-    ).padRight(_receiptNameWidth);
-    final qtyText = qty.toString().padLeft(_receiptQtyWidth);
-    final priceText = _receiptMoney(price).padLeft(_receiptPriceWidth);
-    final totalText = _receiptMoney(total).padLeft(_receiptTotalWidth);
-
-    return [itemName, qtyText, priceText, totalText].join(' ');
+    if (_receiptNameWidth < 1) {
+      _receiptNameWidth = 1;
+    }
   }
 
   String _receiptRightRow(String label, int value) {
@@ -290,41 +460,77 @@ class _NotePageState extends State<NotePage> {
     return '${label.padLeft(leftWidth)}$amount';
   }
 
-  double _calculateReceiptHeight() {
+  // ============================================================
+  // RECEIPT HEIGHT CALCULATION
+  // ============================================================
+
+  double _calculateReceiptHeight({required bool kitchenReceipt}) {
     _calculateReceiptColumns();
 
     int lines = 0;
 
-    lines += 2; // header
-    lines += 1; // divider
-    lines += 1; // date & cashier/order
-    lines += 1; // divider
+    lines += 2; // Header
+    lines += 1; // Divider
+    lines += 1; // Date and cashier/order
+    lines += 1; // Divider
 
-    lines += widget.receipt.items.length; // item rows
-    lines += 1; // divider
-    lines += 2; // subtotal & total
-    if (widget.receipt.discount > 0) lines += 1;
+    for (final item in widget.receipt.items) {
+      lines += _wrapReceiptText(item.name, _receiptCharsPerLine).length;
 
-    lines += 1; // divider
-    lines += 2; // paid by & for
-    lines += 1; // blank spacing
-    lines += 2; // footer
+      lines += 1; // Quantity or quantity/price/total
+    }
 
-    return lines * 3.5 + 4;
+    lines += 1; // Divider
+
+    if (!kitchenReceipt) {
+      lines += 2; // Subtotal and total
+
+      if (widget.receipt.discount > 0) {
+        lines += 1;
+      }
+
+      lines += 1; // Divider
+      lines += 1; // Payment
+
+      lines += _wrapReceiptText(
+        'For     : ${widget.receipt.customerName}',
+        _receiptCharsPerLine,
+      ).length;
+    }
+
+    lines += 1; // Blank spacing
+    lines += 2; // Footer
+
+    return lines * receiptLineHeightMm + 4;
   }
 
-  Future<Uint8List> _generateReceiptPdf() async {
+  // ============================================================
+  // PDF GENERATION
+  // ============================================================
+
+  Future<Uint8List> _generateReceiptPdf({
+    required bool kitchenReceipt,
+    required String tenantName,
+    required String branchName,
+    required Map<String, dynamic> user,
+  }) async {
     final receipt = widget.receipt;
     final pdf = pw.Document();
-    final user = await AuthService().getMe();
 
     _calculateReceiptColumns();
 
-    final width = paperWidthMm * PdfPageFormat.mm;
-    final height = _calculateReceiptHeight() * PdfPageFormat.mm;
+    // Physical page width stays at 80 mm.
+    final pageWidth = paperWidthMm * PdfPageFormat.mm;
+
+    // Actual content width excludes left/right margins.
+    final contentWidth = printableWidthMm * PdfPageFormat.mm;
+
+    final height =
+        _calculateReceiptHeight(kitchenReceipt: kitchenReceipt) *
+        PdfPageFormat.mm;
 
     final format = PdfPageFormat(
-      width,
+      pageWidth,
       height,
       marginLeft: 0,
       marginRight: 0,
@@ -332,15 +538,9 @@ class _NotePageState extends State<NotePage> {
       marginBottom: 0,
     );
 
-    final normal = pw.TextStyle(
-      font: pw.Font.courier(),
-      fontSize: _receiptFontSize,
-    );
+    final normal = pw.TextStyle(font: pw.Font.courier(), fontSize: fontSize);
 
-    final bold = pw.TextStyle(
-      font: pw.Font.courierBold(),
-      fontSize: _receiptFontSize,
-    );
+    final bold = pw.TextStyle(font: pw.Font.courierBold(), fontSize: fontSize);
 
     pw.Widget txt(
       String text, {
@@ -348,11 +548,13 @@ class _NotePageState extends State<NotePage> {
       pw.TextAlign align = pw.TextAlign.left,
     }) {
       return pw.Container(
-        width: width,
+        width: contentWidth,
         child: pw.Text(
           text,
           textAlign: align,
-          style: boldText ? bold : normal,
+          style: (boldText ? bold : normal).copyWith(
+            lineSpacing: fontSize * 0.15,
+          ),
           maxLines: 1,
         ),
       );
@@ -360,27 +562,33 @@ class _NotePageState extends State<NotePage> {
 
     final separator = '-' * _receiptCharsPerLine;
 
-    final dateText = DateFormat('dd.MM.yy-HH:mm/ss').format(receipt.date);
+    final dateText = DateFormat(
+      'dd.MM.yy-HH:mm/ss',
+    ).format(receipt.date.toLocal());
+
+    final cashierName = user['name']?.toString() ?? 'CASHIER';
 
     final cashierOrder =
-        '${user['id']}/${user['name'].split(' ')[0].toString().toUpperCase()}/${receipt.orderNumber}';
+        '${user['id']}/${cashierName.split(' ').first.toUpperCase()}/${receipt.orderNumber}';
 
     final content = <pw.Widget>[
-      // Tenant & Branch
+      // Tenant and branch.
       txt(
-        _fitReceiptText(
-          '${receipt.tenantName} - ${receipt.branchName}',
-          _receiptCharsPerLine,
-        ),
+        '$tenantName - $branchName',
         boldText: true,
         align: pw.TextAlign.center,
       ),
-      txt('Thank you for your purchase!', align: pw.TextAlign.center),
+
+      txt(
+        kitchenReceipt ? 'KITCHEN ORDER' : 'Thank you for your purchase!',
+        align: pw.TextAlign.center,
+      ),
+
       txt(separator),
 
-      // Date and cashier/order identity
+      // Date and cashier/order identity.
       pw.Container(
-        width: width,
+        width: contentWidth,
         child: pw.Row(
           mainAxisAlignment: pw.MainAxisAlignment.spaceBetween,
           children: [
@@ -389,47 +597,68 @@ class _NotePageState extends State<NotePage> {
           ],
         ),
       ),
+
       txt(separator),
 
-      // Item rows
+      // Items.
       ...receipt.items.map((item) {
-        final name = txt(item.name, boldText: true);
+        final nameLines = _wrapReceiptText(item.name, _receiptCharsPerLine);
+
+        if (kitchenReceipt) {
+          return pw.Column(
+            crossAxisAlignment: pw.CrossAxisAlignment.start,
+            children: [
+              ...nameLines.map((line) => txt(line, boldText: true)),
+              txt('Qty: ${item.quantity}'),
+            ],
+          );
+        }
 
         final qty = item.quantity.toString();
         final price = _receiptMoney(item.price);
         final total = _receiptMoney(item.total);
 
         final detailLeft = '$qty  $price';
+
         final spacing = _receiptCharsPerLine - detailLeft.length - total.length;
 
         final detail = '$detailLeft${' ' * (spacing > 0 ? spacing : 1)}$total';
 
         return pw.Column(
           crossAxisAlignment: pw.CrossAxisAlignment.start,
-          children: [name, txt(detail)],
+          children: [
+            ...nameLines.map((line) => txt(line, boldText: true)),
+            txt(detail),
+          ],
         );
       }),
 
       txt(separator),
 
-      // Summary
-      txt(_receiptRightRow('Subtotal ', receipt.subtotal)),
-      if (receipt.discount > 0)
-        txt(_receiptRightRow('Discount ', receipt.discount)),
-      txt(_receiptRightRow('TOTAL ', receipt.total), boldText: true),
+      // Cashier-only information.
+      if (!kitchenReceipt) ...[
+        txt(_receiptRightRow('Subtotal ', receipt.subtotal)),
 
-      txt(separator),
+        if (receipt.discount > 0)
+          txt(_receiptRightRow('Discount ', receipt.discount)),
 
-      // Payment & customer
-      txt('Paid by : ${receipt.paymentMethod}'),
-      ..._wrapReceiptText(
-        'For     : ${receipt.customerName}',
-        _receiptCharsPerLine,
-      ).map((e) => txt(e)),
+        txt(_receiptRightRow('TOTAL ', receipt.total), boldText: true),
 
-      // Footer
+        txt(separator),
+
+        txt('Paid by : ${receipt.paymentMethod}'),
+
+        ..._wrapReceiptText(
+          'For     : ${receipt.customerName}',
+          _receiptCharsPerLine,
+        ).map((line) => txt(line)),
+      ],
+
+      // Footer.
       txt('\n'),
+
       txt('Thank you & see you again!', align: pw.TextAlign.center),
+
       txt('Powered by Muarra', align: pw.TextAlign.center),
     ];
 
@@ -439,8 +668,10 @@ class _NotePageState extends State<NotePage> {
         margin: pw.EdgeInsets.zero,
         build: (context) {
           return pw.Container(
-            width: width,
-            padding: pw.EdgeInsets.zero,
+            width: pageWidth,
+            padding: pw.EdgeInsets.symmetric(
+              horizontal: printableMarginMm * PdfPageFormat.mm,
+            ),
             alignment: pw.Alignment.topLeft,
             child: pw.Column(
               crossAxisAlignment: pw.CrossAxisAlignment.start,
@@ -454,36 +685,21 @@ class _NotePageState extends State<NotePage> {
 
     final bytes = await pdf.save();
 
-    debugPrint('Receipt PDF: ${bytes.length} bytes');
+    debugPrint('Receipt type: ${kitchenReceipt ? 'Kitchen' : 'Cashier'}');
     debugPrint('Paper width: $paperWidthMm mm');
-    debugPrint('Paper height: ${_calculateReceiptHeight()} mm');
+    debugPrint('Printable width: $printableWidthMm mm');
+    debugPrint(
+      'Paper height: ${_calculateReceiptHeight(kitchenReceipt: kitchenReceipt)} mm',
+    );
+    debugPrint('Font size: $fontSize pt');
     debugPrint('Characters per line: $_receiptCharsPerLine');
 
     return bytes;
   }
 
-  pw.Widget _pdfSummary(String label, int value, {bool bold = false}) {
-    return pw.Padding(
-      padding: const pw.EdgeInsets.symmetric(vertical: 3),
-      child: pw.Row(
-        mainAxisAlignment: pw.MainAxisAlignment.spaceBetween,
-        children: [
-          pw.Text(
-            label,
-            style: pw.TextStyle(
-              fontWeight: bold ? pw.FontWeight.bold : pw.FontWeight.normal,
-            ),
-          ),
-          pw.Text(
-            formatCurrency(value.abs()),
-            style: pw.TextStyle(
-              fontWeight: bold ? pw.FontWeight.bold : pw.FontWeight.normal,
-            ),
-          ),
-        ],
-      ),
-    );
-  }
+  // ============================================================
+  // PAGE UI
+  // ============================================================
 
   @override
   Widget build(BuildContext context) {
@@ -500,19 +716,23 @@ class _NotePageState extends State<NotePage> {
                 children: [
                   _buildHeader(),
                   const SizedBox(height: 24),
+
                   Expanded(
                     child: Row(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
                         Expanded(child: _buildReceiptPreview(receipt)),
+
                         const SizedBox(width: 24),
-                        SizedBox(width: 320, child: _buildPrinterPanel()),
+
+                        SizedBox(width: 340, child: _buildPrinterPanel()),
                       ],
                     ),
                   ),
                 ],
               ),
             ),
+
             if (isPrinting || isPrinted) _buildPrintingOverlay(),
           ],
         ),
@@ -535,7 +755,9 @@ class _NotePageState extends State<NotePage> {
             size: 26,
           ),
         ),
+
         const SizedBox(width: 14),
+
         const Expanded(
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
@@ -548,7 +770,9 @@ class _NotePageState extends State<NotePage> {
                   color: Color(0xFF111318),
                 ),
               ),
+
               SizedBox(height: 4),
+
               Text(
                 'Your order is complete. Would you like to print the receipt?',
                 style: TextStyle(color: Color(0xFF858B98)),
@@ -559,6 +783,10 @@ class _NotePageState extends State<NotePage> {
       ],
     );
   }
+
+  // ============================================================
+  // RECEIPT PREVIEW
+  // ============================================================
 
   Widget _buildReceiptPreview(ReceiptData receipt) {
     return Center(
@@ -587,19 +815,26 @@ class _NotePageState extends State<NotePage> {
                   letterSpacing: 1.5,
                 ),
               ),
+
               const SizedBox(height: 4),
+
               const Text(
                 'Thank you for your purchase!',
                 style: TextStyle(color: Color(0xFF858B98)),
               ),
+
               const SizedBox(height: 20),
+
               const Divider(),
+
               _receiptDetail('Order', receipt.orderNumber),
               _receiptDetail('Customer', receipt.customerName),
+
               _receiptDetail(
                 'Date',
                 DateFormat('dd MMM yyyy, HH:mm').format(receipt.date),
               ),
+
               const Divider(height: 24),
 
               ...receipt.items.map(
@@ -617,10 +852,13 @@ class _NotePageState extends State<NotePage> {
                               ),
                             ),
                           ),
+
                           Text(formatCurrency(item.total)),
                         ],
                       ),
+
                       const SizedBox(height: 4),
+
                       Row(
                         children: [
                           Text(
@@ -638,19 +876,28 @@ class _NotePageState extends State<NotePage> {
               ),
 
               const Divider(height: 24),
+
               _receiptSummary('Subtotal ', receipt.subtotal),
+
               if (receipt.discount > 0)
                 _receiptSummary(
                   'Discount',
                   -receipt.discount,
                   color: const Color(0xFF16A34A),
                 ),
+
               const Divider(height: 24),
+
               _receiptSummary('Total ', receipt.total, bold: true),
+
               const SizedBox(height: 16),
+
               _receiptDetail('Payment', receipt.paymentMethod),
+
               const SizedBox(height: 20),
+
               const Divider(),
+
               const Text(
                 'Thank you & see you again!',
                 style: TextStyle(fontSize: 12, color: Color(0xFF858B98)),
@@ -674,6 +921,7 @@ class _NotePageState extends State<NotePage> {
               style: const TextStyle(color: Color(0xFF858B98), fontSize: 12),
             ),
           ),
+
           Expanded(
             child: Text(
               value,
@@ -704,6 +952,7 @@ class _NotePageState extends State<NotePage> {
               fontSize: bold ? 15 : 13,
             ),
           ),
+
           Text(
             formatCurrency(value.abs()),
             style: TextStyle(
@@ -717,6 +966,10 @@ class _NotePageState extends State<NotePage> {
     );
   }
 
+  // ============================================================
+  // PRINTER PANEL
+  // ============================================================
+
   Widget _buildPrinterPanel() {
     return Container(
       padding: const EdgeInsets.all(22),
@@ -729,14 +982,17 @@ class _NotePageState extends State<NotePage> {
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           const Text(
-            'Printer device',
+            'Printer configuration',
             style: TextStyle(fontSize: 18, fontWeight: FontWeight.w800),
           ),
+
           const SizedBox(height: 6),
+
           const Text(
-            'Choose where to print your receipt.',
+            'Configure cashier and kitchen printers.',
             style: TextStyle(fontSize: 12, color: Color(0xFF858B98)),
           ),
+
           const SizedBox(height: 20),
 
           if (isLoadingPrinters)
@@ -748,15 +1004,75 @@ class _NotePageState extends State<NotePage> {
             )
           else if (printers.isEmpty)
             _noPrintersFound()
-          else
-            _printerDropdown(),
+          else ...[
+            _printerDropdown(
+              label: 'Cashier printer',
+              value: selectedCashierPrinter,
+              onChanged: (printer) {
+                setState(() {
+                  selectedCashierPrinter = printer;
+                  errorMessage = null;
+                });
+              },
+            ),
+
+            const SizedBox(height: 16),
+
+            _printerDropdown(
+              label: 'Kitchen printer',
+              value: selectedKitchenPrinter,
+              onChanged: (printer) {
+                setState(() {
+                  selectedKitchenPrinter = printer;
+                  errorMessage = null;
+                });
+              },
+            ),
+          ],
+
+          const SizedBox(height: 18),
+
+          const Text(
+            'Cashier receipt copies',
+            style: TextStyle(fontSize: 13, fontWeight: FontWeight.w700),
+          ),
+
+          const SizedBox(height: 8),
+
+          TextField(
+            controller: copiesController,
+            enabled: !isPrinting,
+            keyboardType: TextInputType.number,
+            onChanged: (value) {
+              final parsed = int.tryParse(value);
+
+              if (parsed != null && parsed >= 1) {
+                cashierCopies = parsed;
+              }
+            },
+            decoration: InputDecoration(
+              hintText: 'Number of copies',
+              suffixText: 'copies',
+              prefixIcon: const Icon(Icons.copy_rounded, size: 20),
+              border: OutlineInputBorder(
+                borderRadius: BorderRadius.circular(12),
+              ),
+            ),
+          ),
+
+          const SizedBox(height: 8),
+
+          const Text(
+            'Kitchen receipt will always be printed once.',
+            style: TextStyle(fontSize: 11, color: Color(0xFF858B98)),
+          ),
 
           const SizedBox(height: 12),
 
           SizedBox(
             width: double.infinity,
             child: OutlinedButton.icon(
-              onPressed: isLoadingPrinters ? null : _loadPrinters,
+              onPressed: isLoadingPrinters || isPrinting ? null : _loadPrinters,
               icon: const Icon(Icons.refresh_rounded),
               label: const Text('Refresh devices'),
             ),
@@ -773,7 +1089,10 @@ class _NotePageState extends State<NotePage> {
             width: double.infinity,
             height: 52,
             child: ElevatedButton.icon(
-              onPressed: selectedPrinter == null || isPrinting
+              onPressed:
+                  selectedCashierPrinter == null ||
+                      selectedKitchenPrinter == null ||
+                      isPrinting
                   ? null
                   : _printReceipt,
               icon: const Icon(Icons.print_rounded),
@@ -809,26 +1128,38 @@ class _NotePageState extends State<NotePage> {
     );
   }
 
-  Widget _printerDropdown() {
-    return DropdownButtonFormField<Printer>(
-      initialValue: selectedPrinter,
-      isExpanded: true,
-      decoration: InputDecoration(
-        labelText: 'Select printer',
-        border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
-      ),
-      items: printers.map((printer) {
-        return DropdownMenuItem<Printer>(
-          value: printer,
-          child: Text(printer.name, overflow: TextOverflow.ellipsis),
-        );
-      }).toList(),
-      onChanged: (printer) {
-        setState(() {
-          selectedPrinter = printer;
-          errorMessage = null;
-        });
-      },
+  Widget _printerDropdown({
+    required String label,
+    required Printer? value,
+    required ValueChanged<Printer?> onChanged,
+  }) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(
+          label,
+          style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w700),
+        ),
+
+        const SizedBox(height: 8),
+
+        DropdownButtonFormField<Printer>(
+          key: ValueKey('$label-${value?.url}'),
+          initialValue: value,
+          isExpanded: true,
+          decoration: InputDecoration(
+            labelText: 'Select printer',
+            border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
+          ),
+          items: printers.map((printer) {
+            return DropdownMenuItem<Printer>(
+              value: printer,
+              child: Text(printer.name, overflow: TextOverflow.ellipsis),
+            );
+          }).toList(),
+          onChanged: isPrinting ? null : onChanged,
+        ),
+      ],
     );
   }
 
@@ -842,14 +1173,18 @@ class _NotePageState extends State<NotePage> {
       child: const Column(
         children: [
           Icon(Icons.print_disabled_rounded, color: Color(0xFFEA580C)),
+
           SizedBox(height: 8),
+
           Text(
             'No printers detected',
             style: TextStyle(fontWeight: FontWeight.w700),
           ),
+
           SizedBox(height: 4),
+
           Text(
-            'Connect a printer to enable printing.',
+            'Connect your printers to enable printing.',
             textAlign: TextAlign.center,
             style: TextStyle(fontSize: 12, color: Color(0xFF858B98)),
           ),
@@ -869,7 +1204,9 @@ class _NotePageState extends State<NotePage> {
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           const Icon(Icons.error_outline_rounded, color: Colors.red, size: 18),
+
           const SizedBox(width: 8),
+
           Expanded(
             child: Text(
               errorMessage!,
@@ -880,6 +1217,10 @@ class _NotePageState extends State<NotePage> {
       ),
     );
   }
+
+  // ============================================================
+  // PRINTING OVERLAY
+  // ============================================================
 
   Widget _buildPrintingOverlay() {
     return Positioned.fill(
@@ -904,23 +1245,29 @@ class _NotePageState extends State<NotePage> {
                       : AppColors.primaryColor,
                 ),
               ),
+
               const SizedBox(height: 24),
+
               Text(
-                isPrinted ? 'Receipt printed!' : 'Printing receipt...',
+                isPrinted ? 'Receipts printed!' : 'Printing receipts...',
                 style: const TextStyle(
                   fontSize: 24,
                   fontWeight: FontWeight.w800,
                 ),
               ),
+
               const SizedBox(height: 10),
+
               Text(
                 isPrinted
                     ? 'Returning to menu...'
-                    : 'Please wait while your receipt is being printed.',
+                    : 'Printing cashier and kitchen receipts.',
                 style: const TextStyle(color: Color(0xFF858B98)),
               ),
+
               if (!isPrinted) ...[
                 const SizedBox(height: 24),
+
                 const SizedBox(width: 220, child: LinearProgressIndicator()),
               ],
             ],

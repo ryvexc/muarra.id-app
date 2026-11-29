@@ -14,6 +14,7 @@ class CheckoutPage extends StatelessWidget {
   final String? customerName;
   final PaymentType paymentType;
   final void Function(Map<String, dynamic> orderResponse) onPaid;
+  final String cashierId;
 
   // Callback untuk membuat order ke Laravel API.
   // Return value harus berupa response JSON dalam bentuk Map.
@@ -28,6 +29,7 @@ class CheckoutPage extends StatelessWidget {
     required this.paymentType,
     required this.onPaid,
     required this.onCreateOrder,
+    required this.cashierId,
   });
 
   int get subtotal => items.fold(0, (sum, item) => sum + item.total);
@@ -36,6 +38,7 @@ class CheckoutPage extends StatelessWidget {
 
   Map<String, dynamic> get orderPayload => {
     'cust_name': customerName ?? '',
+    'cashier_id': cashierId,
     'payment_type': paymentType.name,
     if (discount != null) 'discount_code': discount!.code,
     'orderItems': items

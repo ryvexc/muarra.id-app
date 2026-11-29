@@ -3,6 +3,7 @@ import 'package:muarra_app_v1/core/services/api_client.dart';
 class OrderService {
   Future<Map<String, dynamic>> createOrder({
     required String custName,
+    required String cashierId,
     required String paymentType,
     String? discountCode,
     required List<Map<String, dynamic>> orderItems,
@@ -12,6 +13,7 @@ class OrderService {
         '/orders',
         data: {
           'cust_name': custName,
+          'cashier_id': cashierId,
           'payment_type': paymentType,
           if (discountCode != null && discountCode.isNotEmpty)
             'discount_code': discountCode,

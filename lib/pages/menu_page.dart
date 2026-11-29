@@ -10,6 +10,8 @@ import 'package:muarra_app_v1/features/checkout/pages/checkout_page.dart';
 import 'package:muarra_app_v1/models/payment_type.dart';
 import 'package:muarra_app_v1/features/orders/services/order_service.dart';
 import 'package:muarra_app_v1/features/checkout/pages/note_page.dart';
+import 'package:muarra_app_v1/models/staff.dart';
+import 'package:muarra_app_v1/features/staff/services/staff_service.dart';
 
 class MenuPage extends StatefulWidget {
   const MenuPage({super.key});
@@ -29,6 +31,11 @@ class _MenuPageState extends State<MenuPage> {
 
   final DiscountService _discountService = DiscountService();
   final OrderService _orderService = OrderService();
+  final StaffService _staffService = StaffService();
+
+  List<Staff> staffs = [];
+  String? selectedCashierId;
+  bool isLoadingStaff = true;
 
   List<Discount> discounts = [];
   Discount? appliedDiscount;
@@ -36,6 +43,28 @@ class _MenuPageState extends State<MenuPage> {
 
   String customerName = '';
   PaymentType selectedPaymentType = PaymentType.cash;
+
+  Future<void> _fetchStaff() async {
+    try {
+      final result = await _staffService.getStaff();
+
+      if (!mounted) return;
+
+      setState(() {
+        staffs = result;
+        selectedCashierId = result.isNotEmpty ? result.first.id : null;
+        isLoadingStaff = false;
+      });
+    } catch (e) {
+      if (!mounted) return;
+
+      setState(() {
+        isLoadingStaff = false;
+      });
+
+      debugPrint('Fetch staff error: $e');
+    }
+  }
 
   Future<void> _fetchDiscounts() async {
     try {
@@ -83,6 +112,7 @@ class _MenuPageState extends State<MenuPage> {
     super.initState();
     _fetchProducts();
     _fetchDiscounts();
+    _fetchStaff();
   }
 
   Future<void> _fetchProducts() async {
@@ -136,18 +166,17 @@ class _MenuPageState extends State<MenuPage> {
   Future<Map<String, dynamic>> _createOrder(
     Map<String, dynamic> payload,
   ) async {
-    final response = await _orderService.createOrder(
+    return await _orderService.createOrder(
       custName: payload['cust_name'] ?? '',
+      cashierId: payload['cashier_id'],
       paymentType: payload['payment_type'],
       discountCode: payload['discount_code'],
       orderItems: List<Map<String, dynamic>>.from(payload['orderItems']),
     );
-
-    return response;
   }
 
   Future<void> _checkout() async {
-    if (cart.isEmpty) return;
+    if (cart.isEmpty || selectedCashierId == null) return;
 
     final subtotal = cart.values.fold<int>(0, (sum, item) => sum + item.total);
 
@@ -164,6 +193,7 @@ class _MenuPageState extends State<MenuPage> {
               ? null
               : customerName.trim(),
           paymentType: selectedPaymentType,
+          cashierId: selectedCashierId!,
 
           // Dipanggil setelah pembayaran confirmed
           onPaid: (orderResponse) {
@@ -286,11 +316,18 @@ class _MenuPageState extends State<MenuPage> {
           ),
         ),
 
-        // CHECKOUT
         CheckoutPanel(
           items: cart.values.toList(),
           discounts: discounts,
           appliedDiscount: appliedDiscount,
+
+          staffs: staffs,
+          selectedCashierId: selectedCashierId,
+          isLoadingStaff: isLoadingStaff,
+          onCashierChanged: (value) {
+            setState(() => selectedCashierId = value);
+          },
+
           onCustomerNameChanged: (value) {
             customerName = value;
           },
