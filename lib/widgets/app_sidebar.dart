@@ -28,6 +28,7 @@ class _AppSidebarState extends State<AppSidebar> {
     {'title': 'Home', 'icon': Icons.grid_view_rounded},
     {'title': 'Diskon', 'icon': Icons.sell_outlined},
     {'title': 'Orders', 'icon': Icons.shopping_bag_outlined},
+    {'title': 'Staff', 'icon': Icons.verified_user},
   ];
 
   Map<String, dynamic>? currentUser;

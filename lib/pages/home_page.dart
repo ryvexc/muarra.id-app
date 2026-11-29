@@ -3,6 +3,7 @@ import 'package:muarra_app_v1/pages/discount_page.dart';
 import 'package:muarra_app_v1/pages/menu_page.dart';
 import 'package:muarra_app_v1/pages/order_page.dart';
 import 'package:muarra_app_v1/pages/settings_page.dart';
+import 'package:muarra_app_v1/pages/staff_page.dart';
 import 'package:muarra_app_v1/widgets/app_sidebar.dart';
 
 class HomePage extends StatefulWidget {
@@ -19,6 +20,7 @@ class _HomePageState extends State<HomePage> {
     MenuPage(),
     DiscountsPage(),
     OrdersPage(),
+    StaffPage(),
     SettingsPage(),
   ];
 

@@ -28,5 +28,7 @@
 	<string>MainMenu</string>
 	<key>NSPrincipalClass</key>
 	<string>NSApplication</string>
+	<key>NSCameraUsageDescription</key>
+	<string>Muarra membutuhkan akses kamera untuk mengambil foto absensi staff.</string>
 </dict>
 </plist>
