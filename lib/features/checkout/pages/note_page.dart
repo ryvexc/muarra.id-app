@@ -68,7 +68,7 @@ class _NotePageState extends State<NotePage> {
   // ============================================================
 
   static const double paperWidthMm = 80.0;
-  static const double fontSize = 12.0;
+  static const double fontSize = 10.0;
   static const double printableMarginMm = 3.0;
 
   static const int defaultCashierCopies = 2;
@@ -538,7 +538,10 @@ class _NotePageState extends State<NotePage> {
       marginBottom: 0,
     );
 
-    final normal = pw.TextStyle(font: pw.Font.courier(), fontSize: fontSize);
+    final normal = pw.TextStyle(
+      font: pw.Font.courierBold(),
+      fontSize: fontSize,
+    );
 
     final bold = pw.TextStyle(font: pw.Font.courierBold(), fontSize: fontSize);
 
