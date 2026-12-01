@@ -5,6 +5,7 @@ import 'package:camera/camera.dart';
 import 'package:muarra_app_v1/core/constants/app_colors.dart';
 import 'package:muarra_app_v1/models/staff.dart';
 import 'package:muarra_app_v1/features/staff/services/absen_service.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 class TakePhotoPage extends StatefulWidget {
   final List<Staff> staffs;
@@ -32,6 +33,9 @@ class _TakePhotoPageState extends State<TakePhotoPage> {
   bool isOpeningCamera = false;
   bool isCameraReady = false;
   String? cameraError;
+
+  String? selectedCameraName;
+  List<CameraDescription> availableCameraList = [];
 
   Staff? get selectedStaff {
     try {
@@ -83,29 +87,80 @@ class _TakePhotoPageState extends State<TakePhotoPage> {
   }
 
   Future<void> _initializeCamera() async {
+    // Bersihkan controller lama (penting saat "Coba Lagi")
+    await _cameraController?.dispose();
+    _cameraController = null;
+
+    if (mounted) {
+      setState(() {
+        isCameraReady = false;
+        cameraError = null;
+      });
+    }
+
     try {
+      final prefs = await SharedPreferences.getInstance();
       final cameras = await availableCameras();
 
       if (cameras.isEmpty) {
         throw Exception('Tidak ada kamera yang terdeteksi');
       }
 
-      final controller = CameraController(
-        cameras.first,
-        ResolutionPreset.high,
-        enableAudio: false,
-      );
+      availableCameraList = cameras;
 
-      _cameraController = controller;
+      // Urutkan: kamera tersimpan dicoba lebih dulu, sisanya menyusul
+      final savedCamera = prefs.getString('selected_camera');
+      final ordered = [
+        ...cameras.where((c) => c.name == savedCamera),
+        ...cameras.where((c) => c.name != savedCamera),
+      ];
 
-      await controller.initialize();
+      CameraController? workingController;
+      CameraDescription? workingCamera;
+      Object? lastError;
 
-      if (!mounted) return;
+      for (final camera in ordered) {
+        final controller = CameraController(
+          camera,
+          ResolutionPreset.medium,
+          enableAudio: false,
+        );
+
+        try {
+          await controller.initialize();
+          workingController = controller;
+          workingCamera = camera;
+          break; // berhasil
+        } catch (e) {
+          lastError = e;
+          debugPrint('Kamera gagal (${camera.name}): $e');
+          await controller.dispose();
+        }
+      }
+
+      if (workingController == null || workingCamera == null) {
+        // Hapus preferensi kamera yang rusak
+        await prefs.remove('selected_camera');
+        throw Exception(
+          'Semua kamera gagal diinisialisasi. Error terakhir: $lastError',
+        );
+      }
+
+      if (!mounted) {
+        await workingController.dispose();
+        return;
+      }
+
+      _cameraController = workingController;
 
       setState(() {
+        selectedCameraName = workingCamera!.name;
         isCameraReady = true;
         cameraError = null;
       });
+
+      // Simpan hanya kamera yang terbukti berhasil
+      await prefs.setString('selected_camera', workingCamera.name);
     } catch (e) {
       if (!mounted) return;
 
